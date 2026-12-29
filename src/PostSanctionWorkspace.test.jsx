@@ -1,0 +1,486 @@
+// @vitest-environment jsdom
+import React from 'react';
+import {afterEach, describe, expect, it, vi} from 'vitest';
+import {cleanup, fireEvent, render, screen, waitFor} from '@testing-library/react';
+import PostSanctionWorkspace from './PostSanctionWorkspace';
+
+afterEach(cleanup);
+const terms={amount:'450000',tenure_months:24,annual_interest_rate:'24'};
+const decision={id:19,approval_type:'SANCTION',status:'PENDING',maker_id:11,proposed:terms};
+const base={application_id:13,application_number:'HYDERABAD-PL-1',branch_id:5,actor_id:11,roles:['SANCTION'],
+  stage:'Sanction',sub_stage:'Sanction Decision',status:'Pending Review',approved_credit_terms:terms,
+  state:{step_state:{}},approvals:[],flow:{stages:[{label:'Sanction',steps:[
+    {label:'Sanction Decision',owner_role:'SANCTION'}, {label:'Sanction Order + KFS',owner_role:'SANCTION'},
+    {label:'Customer Acceptance',owner_role:'SANCTION'}]}]}};
+function workspace(record,step='Sanction Decision',onNavigateStep=vi.fn()){
+  const request=vi.fn(async(path,payload)=>{
+    if(payload)return {status:'APPROVED'};
+    if(path.endsWith('/options'))return {sanction_reasons:[{code:'INVALID',label:'Invalid'}]};
+    return record;
+  });
+  render(<PostSanctionWorkspace request={request} applicationId={13} stage="Sanction" step={step} session={{role_codes:['SANCTION']}} onNavigateStep={onNavigateStep}/>);
+  return request;
+}
+describe('Sanction workflow',()=>{
+  it('shows immutable Credit approved terms and submits only remarks',async()=>{
+    const request=workspace(base);
+    await screen.findByText('Final Credit-approved terms');
+    expect(screen.getByLabelText('Approved amount').readOnly).toBe(true);
+    expect(screen.getByLabelText('Tenure (months)').value).toBe('24');
+    const button=screen.getByRole('button',{name:'Submit sanction for checker'});
+    expect(button.disabled).toBe(true);
+    fireEvent.change(screen.getByLabelText('Remarks'),{target:{value:'Terms reviewed'}});
+    fireEvent.click(button);
+    await waitFor(()=>expect(request).toHaveBeenCalledWith('/los/post-sanction/cases/13/sanction',{remarks:'Terms reviewed'},'POST'));
+  });
+  it('shows pending checker to maker and prevents self-approval',async()=>{
+    workspace({...base,approvals:[decision]});
+    await screen.findByText(/A different authorized Sanction checker must approve/);
+    expect(screen.queryByRole('button',{name:'Approve sanction'})).toBeNull();
+    expect(screen.queryByRole('button',{name:'Submit sanction for checker'})).toBeNull();
+  });
+  it('allows a separate branch-authorized checker to approve the pending request',async()=>{
+    const request=workspace({...base,actor_id:12,approvals:[decision]});
+    await screen.findByText('Sanction checker review');
+    fireEvent.change(screen.getByLabelText('Decision remarks'),{target:{value:'Verified terms'}});
+    fireEvent.click(screen.getByRole('button',{name:'Approve sanction'}));
+    await waitFor(()=>expect(request).toHaveBeenCalledWith('/los/post-sanction/cases/13/sanction/19/decision',{decision:'APPROVE',comment:'Verified terms'},'POST'));
+  });
+  it('does not allow a user without the branch role to approve',async()=>{
+    workspace({...base,roles:['SUPER_ADMIN'],approvals:[decision],actor_id:12});
+    await screen.findByText('Read-only view');
+    expect(screen.queryByRole('button',{name:'Approve sanction'})).toBeNull();
+  });
+  const issuedDocs=[
+    {id:51,category:'SANCTION_ORDER',file_name:'order-en.pdf',sha256:'order-en'},
+    {id:52,category:'SANCTION_ORDER',file_name:'order-te.pdf',sha256:'order-te'},
+    {id:53,category:'KFS',file_name:'kfs-en.pdf',sha256:'kfs-en'},
+    {id:54,category:'KFS',file_name:'kfs-te.pdf',sha256:'kfs-te'}];
+  const issued={...base,sub_stage:'Customer Acceptance',issued_sanction_documents:issuedDocs,
+    state:{sanction:{...terms,valid_until:'2099-01-01'},documents:issuedDocs}};
+  it('shows separate PDFs, preview and explicit review before acceptance',async()=>{
+    const request=workspace(issued,'Sanction Order + KFS');
+    await screen.findByRole('heading',{name:'Issued Sanction Order and KFS'});
+    expect(screen.queryByRole('button',{name:'Submit sanction for checker'})).toBeNull();
+    expect(screen.getAllByRole('link',{name:'Download'})[2].getAttribute('href')).toBe('/api/branches/5/cases/HYDERABAD-PL-1/documents/53/download');
+    fireEvent.click(screen.getAllByRole('button',{name:'Preview PDF'})[2]);
+    expect(screen.getByTitle('Preview kfs-en.pdf').getAttribute('src')).toContain('/53/download');
+    const verify=screen.getByRole('button',{name:'Verify Sanction Order & KFS'});
+    expect(verify.disabled).toBe(true);
+    expect(screen.getByRole('button',{name:'Open Customer Acceptance'}).disabled).toBe(true);
+    for(const checkbox of screen.getAllByRole('checkbox'))fireEvent.click(checkbox);
+    fireEvent.change(screen.getByLabelText('Verification remarks'),{target:{value:'All four PDFs checked'}});
+    fireEvent.click(verify);
+    await waitFor(()=>expect(request).toHaveBeenCalledWith('/los/post-sanction/cases/13/sanction/documents/review',
+      {documents:{51:'order-en',52:'order-te',53:'kfs-en',54:'kfs-te'},remarks:'All four PDFs checked'},'POST'));
+  });
+  it('uses branch-scoped Sanction acceptance access even for legacy OPS workflow ownership', async()=>{
+    const flow={stages:[{label:'Sanction',steps:[
+      {label:'Sanction Decision',owner_role:'SANCTION'},
+      {label:'Sanction Order + KFS',owner_role:'SANCTION'},
+      {label:'Customer Acceptance',owner_role:'OPS'}]}]};
+    const access={'los.sanction.submit':true,'los.sanction.approve':true,
+      'los.sanction.single_approval':true,'los.sanction.acceptance':true};
+    const request=workspace({...issued,flow,sanction_access:access,sanction_documents_reviewed:true,
+      sanction_execution_configuration:{environment:'UAT',mode:'SIGNDESK',start_ready:true,configured_execution_states:['TS']}},'Customer Acceptance');
+    const start=await screen.findByRole('button',{name:'Start UAT e-Stamp and e-Sign'});
+    expect(screen.queryByText('Read-only view')).toBeNull();
+    fireEvent.change(screen.getByLabelText('Execution state (two-letter stamp code)'),{target:{value:'TS'}});
+    fireEvent.click(screen.getByRole('checkbox',{name:/I confirm the execution state/}));
+    fireEvent.click(start);
+    await waitFor(()=>expect(request).toHaveBeenCalledWith('/los/post-sanction/cases/13/sanction/signdesk/start',
+      {document_language:'English',execution_state:'TS',confirm_uat:true},'POST'));
+  });
+  it('keeps verification and acceptance locked when the branch grant is explicitly denied', async()=>{
+    workspace({...issued,sanction_access:{'los.sanction.acceptance':false},sanction_documents_reviewed:true},'Sanction Order + KFS');
+    expect((await screen.findByRole('button',{name:'Open Customer Acceptance'})).disabled).toBe(true);
+    expect(screen.getByText('Read-only view')).toBeTruthy();
+    expect(screen.queryByRole('button',{name:'Verify Sanction Order & KFS'})).toBeNull();
+  });
+  it('allows navigation after saved verification, without reapproving sanction',async()=>{
+    const navigate=vi.fn();
+    workspace({...issued,sanction_documents_reviewed:true},'Sanction Order + KFS',navigate);
+    fireEvent.click(await screen.findByRole('button',{name:'Open Customer Acceptance'}));
+    expect(navigate).toHaveBeenCalledWith('Customer Acceptance');
+  });
+  it('blocks customer acceptance until document review is saved',async()=>{
+    workspace(issued,'Customer Acceptance');
+    await screen.findByText('Document verification pending');
+    expect(screen.getByRole('button',{name:'Record acceptance and lock KFS fees'}).disabled).toBe(true);
+    expect(screen.queryByRole('heading',{name:'Issued Sanction Order and KFS'})).toBeNull();
+  });
+  it('blocks live e-sign when vendor contract is not configured',async()=>{
+    workspace({...issued,sanction_documents_reviewed:true,sanction_execution_configuration:{environment:'UAT',mode:'SIGNDESK',ready:false,message:'Vendor contract required'}},'Customer Acceptance');
+    await screen.findByText('Vendor contract required');
+    expect(screen.getByRole('button',{name:'Record acceptance and lock KFS fees'}).disabled).toBe(true);
+    expect(screen.getAllByRole('link',{name:'View reviewed PDF'})).toHaveLength(2);
+  });
+  it('shows incomplete configuration and a disabled UAT action rather than hiding it',async()=>{
+    const request=workspace({...issued,sanction_documents_reviewed:true,sanction_execution_configuration:{
+      environment:'UAT',mode:'SIGNDESK',ready:false,start_ready:false,configured_execution_states:[],
+      configuration_checks:[
+        {name:'SIGNDESK_UAT_ESIGN_REQUEST_URL',status:'INVALID',detail:'Expected documented UAT endpoint'},
+        {name:'SIGNDESK_UAT_COMPANY_JSON',status:'MISSING',detail:'Approved first party address'},
+        {name:'SIGNDESK_UAT_KFS_CATEGORIES_JSON',status:'MISSING',detail:'Approved vendor article codes'},
+        {name:'SIGNDESK_UAT_SIGNATURE_POSITIONS_JSON',status:'MISSING',detail:'Last-page coordinates'}
+      ]}},'Customer Acceptance');
+    const start=await screen.findByRole('button',{name:'Start UAT e-Stamp and e-Sign'});
+    expect(start.disabled).toBe(true);
+    expect(screen.getByRole('list',{name:'SignDesk configuration checks'})).toBeTruthy();
+    expect(screen.getByText('SIGNDESK_UAT_ESIGN_REQUEST_URL')).toBeTruthy();
+    expect(screen.getByText('SIGNDESK_UAT_COMPANY_JSON')).toBeTruthy();
+    expect(screen.getByLabelText('Execution state (two-letter stamp code)').disabled).toBe(true);
+    fireEvent.click(start);
+    expect(request.mock.calls.some(call=>call[2]==='POST')).toBe(false);
+    fireEvent.click(screen.getByRole('button',{name:'Refresh configuration'}));
+    await waitFor(()=>expect(request.mock.calls.filter(call=>call[0]==='/los/post-sanction/cases/13').length).toBeGreaterThan(1));
+  });
+  it('starts UAT only after state and confirmation, without recording acceptance',async()=>{
+    const request=workspace({...issued,sanction_documents_reviewed:true,sanction_execution_configuration:{environment:'UAT',mode:'SIGNDESK',ready:false,start_ready:true,configured_execution_states:['TS'],message:'UAT configured'}},'Customer Acceptance');
+    const start=await screen.findByRole('button',{name:'Start UAT e-Stamp and e-Sign'});
+    expect(start.disabled).toBe(true);
+    expect(screen.queryByRole('option',{name:'AP'})).toBeNull();
+    fireEvent.change(screen.getByLabelText('Execution state (two-letter stamp code)'),{target:{value:'TS'}});
+    fireEvent.click(screen.getByRole('checkbox',{name:/I confirm the execution state/}));
+    expect(start.disabled).toBe(false);
+    fireEvent.click(start);
+    await waitFor(()=>expect(request).toHaveBeenCalledWith('/los/post-sanction/cases/13/sanction/signdesk/start',{document_language:'English',execution_state:'TS',confirm_uat:true},'POST'));
+    expect(screen.getByRole('button',{name:'Record acceptance and lock KFS fees'}).disabled).toBe(true);
+  });
+  it('keeps pending provider references visible even when credentials are unavailable',async()=>{
+    workspace({...issued,sanction_documents_reviewed:true,
+      sanction_execution_configuration:{environment:'UAT',mode:'DISABLED',ready:false,start_ready:false,message:'UAT not configured'},
+      state:{...issued.state,sanction:{...issued.state.sanction,signdesk_execution:{status:'SIGN_RECONCILE',
+        reference:'REF',stamp_reference:'REF-STAMP',sign_reference:'REF-SIGN',language:'English',execution_state:'TS',stamped_sha256:'hash'}}}},'Customer Acceptance');
+    await screen.findByText('Sign reference: REF-SIGN');
+    expect(screen.getByLabelText('Acceptance mode').disabled).toBe(true);
+    expect(screen.getByRole('button',{name:'Start UAT e-Stamp and e-Sign'}).disabled).toBe(true);
+    expect(screen.getByRole('button',{name:'Record acceptance and lock KFS fees'}).disabled).toBe(true);
+    expect(screen.getByRole('link',{name:'Download UAT stamped KFS'})).toBeTruthy();
+    expect(screen.getByText(/Do not submit a duplicate request/)).toBeTruthy();
+  });
+  it('requires explicit mock confirmation and executes only the selected language pair',async()=>{
+    const request=workspace({...issued,sanction_documents_reviewed:true,sanction_execution_configuration:{environment:'LOCAL',mode:'MOCK',ready:true,message:'Test only'}},'Customer Acceptance');
+    const action=await screen.findByRole('button',{name:'Simulate e-stamp and e-sign for both PDFs'});
+    expect(action.disabled).toBe(true);
+    fireEvent.change(screen.getByLabelText('Customer document language'),{target:{value:'Telugu'}});
+    expect(screen.getAllByRole('link',{name:'View reviewed PDF'}).map(link=>link.getAttribute('href'))).toEqual(['/api/branches/5/cases/HYDERABAD-PL-1/documents/52/download','/api/branches/5/cases/HYDERABAD-PL-1/documents/54/download']);
+    fireEvent.click(screen.getByRole('checkbox',{name:/I understand this is a test simulation/}));
+    expect(action.disabled).toBe(false);
+    fireEvent.click(action);
+    await waitFor(()=>expect(request).toHaveBeenCalledWith('/los/post-sanction/cases/13/acceptance',expect.objectContaining({mode:'ESIGN',document_language:'Telugu',confirm_mock:true}),'POST'));
+  });
+  it('blocks submission if Credit approval is missing',async()=>{
+    workspace({...base,approved_credit_terms:null,approved_credit_error:'Approved Credit Approval is required before sanction'});
+    await screen.findByRole('alert');
+    fireEvent.change(screen.getByLabelText('Remarks'),{target:{value:'Reviewed'}});
+    expect(screen.getByRole('button',{name:'Submit sanction for checker'}).disabled).toBe(true);
+  });
+});
+
+describe('Single sanction approval',()=>{
+  const access={'los.sanction.submit':true,'los.sanction.approve':true,'los.sanction.single_approval':true,'los.sanction.acceptance':true};
+  it('can issue sanction in one action using an explicitly granted Single Approval role',async()=>{
+    const request=workspace({...base,sanction_access:access});
+    await screen.findByText('Single Approval');
+    fireEvent.change(screen.getByLabelText('Remarks'),{target:{value:'Reviewed approved terms'}});
+    fireEvent.click(screen.getByRole('button',{name:'Approve & issue sanction'}));
+    await waitFor(()=>expect(request).toHaveBeenCalledWith('/los/post-sanction/cases/13/sanction',{remarks:'Reviewed approved terms',single_approval:true},'POST'));
+  });
+  it('can complete an already pending request after the Single Approval grant',async()=>{
+    const request=workspace({...base,sanction_access:access,approvals:[decision]});
+    await screen.findByText('Pending approval');
+    fireEvent.change(screen.getByLabelText('Decision remarks'),{target:{value:'Reviewed approved terms'}});
+    fireEvent.click(screen.getByRole('button',{name:'Approve sanction'}));
+    await waitFor(()=>expect(request).toHaveBeenCalledWith('/los/post-sanction/cases/13/sanction/19/decision',{decision:'APPROVE',comment:'Reviewed approved terms'},'POST'));
+  });
+  it('does not offer approval if role permission is revoked',async()=>{
+    workspace({...base,sanction_access:{...access,'los.sanction.approve':false,'los.sanction.single_approval':false},approvals:[decision],actor_id:12});
+    await screen.findByText(/does not have approval permission/);
+    expect(screen.queryByRole('button',{name:'Approve sanction'})).toBeNull();
+  });
+});
+
+it('shows only approved manifest and requires manual upload verification for each document', async()=>{
+  const docs=[{id:71,category:'SANCTION_ORDER',title:'Sanction Letter',language:'English',sha256:'source1'},
+    {id:72,category:'KFS',title:'Key Facts Statement (KFS)',language:'English',sha256:'source2'}];
+  const copies={71:{id:81,sha256:'signed1'},72:{id:82,sha256:'signed2'}};
+  const record={...base,sub_stage:'Customer Acceptance',issued_sanction_documents:docs,
+    sanction_documents_reviewed:true,state:{sanction:{...terms,valid_until:'2099-01-01',
+      document_mode:'APPROVED_TEMPLATES',document_language:'English',manual_signed_documents:copies}}};
+  const request=workspace(record,'Customer Acceptance');
+  await screen.findByLabelText('Acceptance mode');
+  fireEvent.change(screen.getByLabelText('Acceptance mode'),{target:{value:'SIGNED_COPY'}});
+  expect(screen.getByText('Key Facts Statement (KFS)')).toBeTruthy();
+  expect(screen.getByRole('link',{name:'Download Sanction Order PDF'})).toBeTruthy();
+  expect(screen.getByRole('link',{name:'Download KFS PDF'})).toBeTruthy();
+  expect(screen.queryByLabelText('Verified document ID')).toBeNull();
+  const button=screen.getByRole('button',{name:'Verify signed documents & move to Post-Ops'});
+  expect(button.disabled).toBe(true);
+  const checks=screen.getAllByLabelText(/I compared the original/);
+  fireEvent.click(checks[0]);
+  expect(button.disabled).toBe(true);
+  fireEvent.click(checks[1]);
+  expect(button.disabled).toBe(false);
+  fireEvent.click(button);
+  await waitFor(()=>expect(request).toHaveBeenCalledWith('/los/post-sanction/cases/13/acceptance',
+    expect.objectContaining({mode:'SIGNED_COPY',confirm_manual:true,document_language:'English',verified_signed_documents:{81:'signed1',82:'signed2'}}),'POST'));
+});
+
+it('automatically loads per-signer links for manual sharing without claiming completion',async()=>{
+  const docs=[{id:71,category:'SANCTION_TEMPLATE',title:'MITC',language:'English',sha256:'source'}];
+  const record={...base,sub_stage:'Customer Acceptance',issued_sanction_documents:docs,sanction_documents_reviewed:true,
+    sanction_execution_configuration:{environment:'UAT',mode:'SIGNDESK',start_ready:true,requires_stamp:false},
+    state:{sanction:{...terms,valid_until:'2099-01-01',document_mode:'APPROVED_TEMPLATES',document_language:'English',
+      signdesk_execution:{status:'SIGNING_PENDING',docket_id:'test-docket',reference:'ref',language:'English'}}}};
+  const links={status:'SIGNING_PENDING',signers:[
+    {signer_ref_id:'DOC-71-BORROWER',reference_doc_id:'DOC-71',signer_id:'a',invitation_link:'https://example.invalid/a'},
+    {signer_ref_id:'DOC-71-CO_BORROWER',reference_doc_id:'DOC-71',signer_id:'b',invitation_link:'https://example.invalid/b'},
+    {signer_ref_id:'DOC-71-GUARANTOR',reference_doc_id:'DOC-71',signer_id:'c'}]};
+  const request=vi.fn(async path=>path.endsWith('/invitations')?links:path.endsWith('/options')?{}:record);
+  render(<PostSanctionWorkspace request={request} applicationId={13} stage="Sanction" step="Customer Acceptance" session={{role_codes:['SANCTION']}}/>);
+  const link=await screen.findByLabelText('Applicant signing link DOC-71');
+  expect(link.value).toBe('https://example.invalid/a');
+  expect(screen.getByLabelText('Co-applicant signing link DOC-71').value).toBe('https://example.invalid/b');
+  expect(screen.getAllByRole('button',{name:'Copy signer link'})).toHaveLength(2);
+  expect(screen.getByText(/No link returned by SignDesk/)).toBeTruthy();
+  expect(screen.getByRole('button',{name:'Record acceptance and lock KFS fees'}).disabled).toBe(true);
+  expect(screen.queryByLabelText(/Execution state/)).toBeNull();
+});
+
+it('allows a Post-Ops officer to continue with a manually signed agreement without live eSign',async()=>{
+  const record={...base,stage:'Post-Ops',sub_stage:'eSign',roles:['POSTOPS'],flow:{stages:[{label:'Post-Ops',steps:[{label:'eSign',owner_role:'POSTOPS'}]}]},
+    state:{agreement:{document:{id:80,sha256:'original',file_name:'agreement.pdf'}}},sanction_execution_configuration:{ready:false}};
+  const request=vi.fn(async(path,payload)=>payload?{status:'SUCCESS'}:path.endsWith('/options')?{}:record);
+  render(<PostSanctionWorkspace request={request} applicationId={13} stage="Post-Ops" step="eSign" session={{role_codes:['POSTOPS']}}/>);
+  const upload=await screen.findByLabelText('Signed agreement PDF');
+  const button=screen.getByRole('button',{name:'Verify signed agreement & continue to eNACH'});
+  expect(button.disabled).toBe(true);
+  const file=new File(['test'],'signed.pdf',{type:'application/pdf'});
+  fireEvent.change(upload,{target:{files:[file]}});
+  fireEvent.click(screen.getByLabelText(/I reviewed the signed agreement/));
+  expect(button.disabled).toBe(false);
+  fireEvent.click(button);
+  await waitFor(()=>expect(request).toHaveBeenCalledWith('/los/post-sanction/cases/13/agreement/signed-copy?source_sha256=original&confirm_manual=true',expect.any(FormData),'POST'));
+});
+
+it('allows authorized recovery of a missing original from an identical backup', async()=>{
+  const docs=[{id:71,category:'SANCTION_ORDER',title:'Sanction Letter',language:'English',sha256:'order'},
+    {id:72,category:'KFS',title:'KFS',language:'English',sha256:'kfs'}];
+  const record={...base,sub_stage:'Customer Acceptance',issued_sanction_documents:docs,sanction_documents_reviewed:true,
+    state:{sanction:{...terms,valid_until:'2099-01-01',document_mode:'APPROVED_TEMPLATES',document_language:'English'}}};
+  const request=workspace(record,'Sanction Order + KFS');
+  fireEvent.click((await screen.findAllByRole('button',{name:'Restore original from backup'}))[0]);
+  const backup=new File(['%PDF-test'],'backup.pdf',{type:'application/pdf'});
+  fireEvent.change(screen.getByLabelText('Original backup PDF'),{target:{files:[backup]}});
+  const restore=screen.getByRole('button',{name:'Restore identical original'});
+  expect(restore.disabled).toBe(true);
+  fireEvent.change(screen.getByLabelText('Restoration reason'),{target:{value:'Restore original backup'}});
+  fireEvent.click(restore);
+  await waitFor(()=>expect(request).toHaveBeenCalledWith('/los/post-sanction/cases/13/sanction/documents/71/restore-original',expect.any(FormData),'POST'));
+  const sent=request.mock.calls.find(call=>call[0].endsWith('/restore-original'))[1];
+  expect(sent.get('file')).toBe(backup);
+  expect(sent.get('reason')).toBe('Restore original backup');
+});
+
+it('imports two externally approved originals with a reference and explicit confirmation', async()=>{
+  const record={...base,sub_stage:'Customer Acceptance',issued_sanction_documents:[{id:71,category:'SANCTION_ORDER',sha256:'order'},{id:72,category:'KFS',sha256:'kfs'}],sanction_documents_reviewed:false,
+    state:{sanction:{...terms,valid_until:'2099-01-01',document_mode:'APPROVED_TEMPLATES'}}};
+  const request=workspace(record,'Sanction Order + KFS');
+  fireEvent.click(await screen.findByText('Upload externally approved original PDFs (manual signing)'));
+  const order=new File(['%PDF-order'],'order.pdf',{type:'application/pdf'});
+  const kfs=new File(['%PDF-kfs'],'kfs.pdf',{type:'application/pdf'});
+  fireEvent.change(screen.getByLabelText('External Sanction Order PDF'),{target:{files:[order]}});
+  fireEvent.change(screen.getByLabelText('External KFS PDF'),{target:{files:[kfs]}});
+  fireEvent.change(screen.getByLabelText('Company approval reference'),{target:{value:'APPROVAL-123'}});
+  fireEvent.change(screen.getByLabelText('Import reason'),{target:{value:'Missing originals'}});
+  const button=screen.getByRole('button',{name:'Import original PDF pair'});
+  expect(button.disabled).toBe(true);
+  fireEvent.click(screen.getByLabelText(/I confirm these are the company-approved unsigned documents/));
+  fireEvent.click(button);
+  await waitFor(()=>expect(request).toHaveBeenCalledWith('/los/post-sanction/cases/13/sanction/documents/import-originals',expect.any(FormData),'POST'));
+  const sent=request.mock.calls.find(call=>call[0].endsWith('/import-originals'))[1];
+  expect(sent.get('sanction_order')).toBe(order);
+  expect(sent.get('kfs')).toBe(kfs);
+  expect(sent.get('approval_reference')).toBe('APPROVAL-123');
+  expect(sent.get('confirm_approved')).toBe('true');
+});
+
+describe('Post-Ops step-specific views',()=>{
+  const steps=['Agreement Generation','Agreement Verification','eSign','eNACH Mandate','Pre-disbursement Clearance'];
+  const originals=[
+    {id:30,category:'SANCTION_ORDER',file_name:'order-v1-EN.pdf'},
+    {id:31,category:'SANCTION_ORDER',file_name:'order-v2-TE.pdf'},
+    {id:32,category:'KFS',file_name:'kfs-v1-EN.pdf'},
+    {id:33,category:'KFS',file_name:'kfs-v2-TE.pdf'}];
+  const record={...base,stage:'Post-Ops',sub_stage:'Agreement Generation',status:'In Progress',
+    issued_sanction_documents:originals,flow:{stages:[{label:'Post-Ops',steps:steps.map(label=>({label,owner_role:'OPS'}))}]},
+    state:{documents:originals,sanction:{customer_acceptance:{document_language:'English',signed_documents:[{id:40,source_document_id:30},{id:41,source_document_id:32}]}},step_state:{}}};
+  it('shows only the accepted pair as active and distinct read-only content on every step',async()=>{
+    const request=vi.fn(async(path)=>path.endsWith('/options')?{}:record);
+    const props={request,applicationId:13,stage:'Post-Ops',session:{role_codes:['SANCTION']}};
+    const {rerender}=render(<PostSanctionWorkspace {...props} step={steps[0]}/>);
+    await screen.findByText('Read-only view');
+    expect(screen.getAllByRole('link',{name:'Original PDF'})).toHaveLength(2);
+    expect(screen.getAllByRole('link',{name:'Signed PDF'})).toHaveLength(2);
+    expect(screen.getByText('Earlier / alternate-language sanction PDFs (2)')).toBeTruthy();
+    expect(screen.queryByRole('button',{name:'Generate agreement PDF'})).toBeNull();
+    const headings=['Agreement verification checklist','Agreement signing','eNACH mandate','Clearance readiness'];
+    for(let i=1;i<steps.length;i++){
+      rerender(<PostSanctionWorkspace {...props} step={steps[i]}/>);
+      await screen.findByRole('heading',{name:headings[i-1]});
+      expect(screen.queryByText('Accepted Sanction documents')).toBeNull();
+      expect(screen.queryByRole('button',{name:'Register mandate'})).toBeNull();
+    }
+  });
+  it('only enables current Post-Ops step for assigned owner and uses configured checks',async()=>{
+    const detail={...record,roles:['OPS'],sub_stage:'Agreement Verification',settings:{agreement_verification_checks:['custom_review']},state:{...record.state,agreement:{document:{id:60}}}};
+    const request=vi.fn(async(path,payload)=>payload?{status:'VERIFIED'}:path.endsWith('/options')?{}:detail);
+    render(<PostSanctionWorkspace request={request} applicationId={13} stage="Post-Ops" step="Agreement Verification" session={{role_codes:['OPS']}}/>);
+    const checkbox=await screen.findByRole('checkbox',{name:'custom review'});
+    const button=screen.getByRole('button',{name:'Verify agreement'});
+    expect(button.disabled).toBe(true);
+    fireEvent.click(checkbox);
+    fireEvent.click(button);
+    await waitFor(()=>expect(request).toHaveBeenCalledWith('/los/post-sanction/cases/13/agreement/verify',expect.objectContaining({checks:{custom_review:true}}),'POST'));
+  });
+});
+
+it('blocks agreement generation before readiness and enables it only after refresh succeeds',async()=>{
+  const record={...base,roles:['OPS'],stage:'Post-Ops',sub_stage:'Agreement Generation',
+    flow:{stages:[{label:'Post-Ops',steps:[{label:'Agreement Generation',owner_role:'OPS'}]}]},
+    state:{sanction:{customer_acceptance:{document_language:'English'}},step_state:{}}};
+  let ready=false;
+  const request=vi.fn(async(path,payload)=>payload?{status:'GENERATED'}:path.endsWith('/options')?{}:
+    path.endsWith('/agreement/readiness')?ready?{ready:true,language:'English',templates:[{id:5,title:'Loan Agreement',version:1}]}:{ready:false,message:'No applicable approved PDF mapping'}:record);
+  render(<PostSanctionWorkspace request={request} applicationId={13} stage="Post-Ops" step="Agreement Generation" session={{role_codes:['OPS']}}/>);
+  await screen.findByText('No applicable approved PDF mapping');
+  const button=screen.getByRole('button',{name:'Generate agreement PDF'});
+  expect(button.disabled).toBe(true);
+  ready=true;
+  fireEvent.click(screen.getByRole('button',{name:'Refresh readiness'}));
+  await screen.findByText('Loan Agreement · v1');
+  expect(button.disabled).toBe(false);
+  fireEvent.click(button);
+  await waitFor(()=>expect(request).toHaveBeenCalledWith('/los/post-sanction/cases/13/agreement/generate',{},'POST'));
+});
+
+it('requires every configured KFS signer in local simulation and does not show KFS stamping',async()=>{
+  const record={...base,stage:'Sanction',sub_stage:'Customer Acceptance',status:'In Progress',
+    issued_sanction_documents:[{id:88,category:'KFS',title:'Key Facts Statement',language:'English',sha256:'hash',
+      signing_method:'DIGITAL',estamp:false,signer_roles:['borrower','co_borrower']}],
+    state:{sanction:{document_mode:'CONFIGURED_TEMPLATES',document_language:'English',valid_until:'2099-01-01'}},
+    sanction_documents_reviewed:true,sanction_execution_configuration:{environment:'LOCAL',mode:'MOCK',ready:true,requires_stamp:false}};
+  const request=workspace(record,'Customer Acceptance');
+  const complete=await screen.findByRole('button',{name:'Complete test signatures and move to Post-Ops'});
+  expect(complete.disabled).toBe(true);
+  expect(screen.queryByText('E-stamp first, then e-sign')).toBeNull();
+  fireEvent.click(screen.getByRole('checkbox',{name:/I understand this is a test simulation/}));
+  fireEvent.click(screen.getByRole('checkbox',{name:/Simulate test signature: Key Facts Statement · borrower$/}));
+  expect(complete.disabled).toBe(true);
+  fireEvent.click(screen.getByRole('checkbox',{name:/Simulate test signature: Key Facts Statement · co borrower/}));
+  expect(complete.disabled).toBe(false);
+  fireEvent.click(complete);
+  await waitFor(()=>expect(request).toHaveBeenCalledWith('/los/post-sanction/cases/13/acceptance',
+    expect.objectContaining({confirmed_mock_signers:['88:borrower','88:co_borrower']}),'POST'));
+});
+
+it('requires each configured signer and physical stamp before uploading a signed Post-Ops document',async()=>{
+  const doc={id:80,sha256:'original',title:'Consolidated loan document',signers:['borrower','company'],estamp:true,signing_method:'BOTH'};
+  const record={...base,stage:'Post-Ops',sub_stage:'eSign',roles:['POSTOPS'],flow:{stages:[{label:'Post-Ops',steps:[{label:'eSign',owner_role:'POSTOPS'}]}]},
+    state:{agreement:{document:doc,configured_documents:[doc]}},sanction_execution_configuration:{ready:false}};
+  const request=vi.fn(async(path,payload)=>payload?{status:'SUCCESS'}:path.endsWith('/options')?{}:record);
+  render(<PostSanctionWorkspace request={request} applicationId={13} stage="Post-Ops" step="eSign" session={{role_codes:['POSTOPS']}}/>);
+  const upload=await screen.findByLabelText('Signed PDF');
+  const button=screen.getByRole('button',{name:'Verify signed PDF'});
+  fireEvent.change(upload,{target:{files:[new File(['test'],'signed.pdf',{type:'application/pdf'})]}});
+  fireEvent.click(screen.getByLabelText('Verified signature: borrower'));
+  fireEvent.click(screen.getByLabelText('Verified physical stamp evidence'));
+  expect(button.disabled).toBe(true);
+  fireEvent.click(screen.getByLabelText('Verified signature: company'));
+  expect(button.disabled).toBe(false);
+  fireEvent.click(button);
+  await waitFor(()=>expect(request).toHaveBeenCalledWith('/los/post-sanction/cases/13/agreement/documents/80/manual',expect.any(FormData),'POST'));
+  const body=request.mock.calls.find(([path])=>path.endsWith('/80/manual'))[1];
+  expect(body.getAll('confirmed_signers')).toEqual(['borrower','company']);
+  expect(body.get('confirm_stamp')).toBe('true');
+});
+
+it('keeps a pending eNACH fallback read-only for its maker',async()=>{
+  const record={...base,actor_id:8,stage:'Post-Ops',sub_stage:'eNACH Mandate',roles:['POSTOPS'],flow:{stages:[{label:'Post-Ops',steps:[{label:'eNACH Mandate',owner_role:'POSTOPS'}]}]},
+    state:{agreement:{schedule:{emi:'879.16'}},enach:{status:'FAILED'},fallback_payment:{mode:'PDC',status:'PENDING',maker_id:8}},enach_configuration:{mock_ready:true}};
+  const request=vi.fn(async path=>path.endsWith('/options')?{}:record);
+  render(<PostSanctionWorkspace request={request} applicationId={13} stage="Post-Ops" step="eNACH Mandate" session={{role_codes:['POSTOPS']}}/>);
+  fireEvent.change(await screen.findByLabelText('Decision remarks'),{target:{value:'Review evidence'}});
+  expect(screen.getByRole('button',{name:'Approve fallback'}).disabled).toBe(true);
+  expect(screen.getByRole('button',{name:'Reject fallback'}).disabled).toBe(true);
+});
+
+it('never offers another payout when the existing test payout is uncertain',async()=>{
+  const record={...base,actor_id:8,assignee_user_id:8,stage:'Disbursal',sub_stage:'Payout (UTR)',roles:['POSTOPS'],
+    flow:{stages:[{label:'Disbursal',steps:[{label:'Payout (UTR)',owner_role:'POSTOPS'}]}]},
+    state:{sanction:{workflow_owner_id:8},payout:{status:'TIMEOUT'},disbursement_request:{amount:9900,payment_mode:'NEFT'}},
+    payout_configuration:{mock_ready:true}};
+  const request=vi.fn(async path=>path.endsWith('/options')?{}:record);
+  render(<PostSanctionWorkspace request={request} applicationId={13} stage="Disbursal" step="Payout (UTR)" session={{role_codes:['POSTOPS']}}/>);
+  expect((await screen.findByRole('button',{name:'Execute test payout'})).disabled).toBe(true);
+  expect(screen.getByText(/Reconciliation is required/)).toBeTruthy();
+});
+
+
+it('shows accepted sanction evidence and does not ask for agreement signatures before signing',async()=>{
+  const record={...base,stage:'Post-Ops',sub_stage:'Agreement Verification',roles:['POSTOPS'],
+    flow:{stages:[{label:'Post-Ops',steps:[{label:'Agreement Verification',owner_role:'POSTOPS'}]}]},
+    settings:{agreement_verification_checks:['sanction_terms','signatures']},
+    state:{agreement:{document:{id:55},configured_documents:[{id:55,title:'Agreement'}]}}};
+  const request=vi.fn(async path=>path.endsWith('/options')?{}:record);
+  render(<PostSanctionWorkspace request={request} applicationId={13} stage="Post-Ops" step="Agreement Verification" session={{role_codes:['POSTOPS']}}/>);
+  await screen.findByRole('checkbox',{name:'Accepted Sanction evidence verified'});
+  expect(screen.queryByText('Required signatures verified')).toBeNull();
+  expect(screen.getByRole('checkbox',{name:'All parties match'})).toBeTruthy();
+  expect(screen.getByRole('checkbox',{name:'Repayment schedule matches'})).toBeTruthy();
+});
+
+it('requires hash-bound uploader attestation before enabling manual Sanction upload',async()=>{
+  const documents=[{id:51,category:'SANCTION_ORDER',file_name:'order.pdf',sha256:'order-hash',language:'English'},
+    {id:52,category:'KFS',file_name:'kfs.pdf',sha256:'kfs-hash',language:'English'}];
+  const record={...base,sub_stage:'Customer Acceptance',issued_sanction_documents:documents,
+    sanction_documents_reviewed:true,state:{sanction:{...terms,valid_until:'2099-01-01',
+      document_mode:'APPROVED_TEMPLATES',document_language:'English'},documents}};
+  const request=vi.fn(async(path,payload)=>payload?{next_stage:'Post-Ops'}:path.endsWith('/options')?{}:record);
+  render(<PostSanctionWorkspace request={request} applicationId={13} stage="Sanction" step="Customer Acceptance" session={{role_codes:['SANCTION']}}/>);
+  await screen.findByText('Record customer acceptance');
+  const select=screen.getByLabelText('Acceptance mode');
+  fireEvent.change(select,{target:{value:'SIGNED_COPY'}});
+  const uploads=screen.getAllByLabelText('Upload signed PDF');
+  expect(uploads[0].disabled).toBe(true);
+  fireEvent.click(screen.getAllByLabelText(/I have compared the signed PDF/)[0]);
+  expect(uploads[0].disabled).toBe(false);
+  fireEvent.change(uploads[0],{target:{files:[new File(['pdf'],'signed.pdf',{type:'application/pdf'})]}});
+  await waitFor(()=>expect(request).toHaveBeenCalledWith(expect.stringContaining('/51/signed-copy'),expect.any(FormData),'POST'));
+  const form=request.mock.calls.find(([path])=>path.includes('/51/signed-copy'))[1];
+  expect(form.get('confirm_upload')).toBe('true');
+  expect(form.get('original_sha256')).toBe('order-hash');
+});
+
+
+it('renders a consolidated review PDF without issuing or advancing the case',async()=>{
+  const record={...base,sub_stage:'Customer Acceptance',status:'In Progress',
+    state:{sanction:{document_language:'English',valid_until:'2099-01-01'}},sanction_access:{'los.sanction.acceptance':true}};
+  const request=vi.fn(async path=>path.endsWith('/options')?{}:
+    path.includes('consolidated-readiness')?{ready:true,execution_enabled:false,message:'Sections ready for review',slots:[{name:'agreement',sections:[{template_id:1,name:'Agreement section'}]}]}:
+    path.includes('consolidated-preview')?{review_only:true,pdf_base64:btoa('%PDF-test'),file_name:'REVIEW-ONLY-agreement-English.pdf',page_count:1,sha256:'abc'}:record);
+  const create=vi.fn(()=> 'blob:review-only'),revoke=vi.fn();
+  const oldCreate=URL.createObjectURL,oldRevoke=URL.revokeObjectURL;
+  URL.createObjectURL=create;URL.revokeObjectURL=revoke;
+  try{
+    render(<PostSanctionWorkspace request={request} applicationId={13} stage="Sanction" step="Sanction Order + KFS" session={{role_codes:['SANCTION']}}/>);
+    fireEvent.click(await screen.findByRole('button',{name:'Check consolidated pack'}));
+    fireEvent.click(await screen.findByRole('button',{name:'Render agreement review PDF'}));
+    expect(await screen.findByText('Review copy only · 1 pages')).toBeTruthy();
+    expect(screen.getByRole('link',{name:'Download review PDF'}).getAttribute('download')).toBe('REVIEW-ONLY-agreement-English.pdf');
+    expect(request.mock.calls.every(call=>call.length===1)).toBe(true);
+    fireEvent.click(screen.getByRole('button',{name:'Close review PDF'}));
+    expect(revoke).toHaveBeenCalledWith('blob:review-only');
+  }finally{cleanup();URL.createObjectURL=oldCreate;URL.revokeObjectURL=oldRevoke;}
+});

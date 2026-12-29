@@ -1,0 +1,73 @@
+import {test,expect} from '@playwright/test';
+
+test('Credit application opens the configured allocation workspace',async({page})=>{
+  const creditSteps=['Credit Allocation','CAM (Credit Appraisal Memo)','Deviations','Recommendation','Credit Approval'].map((label,index)=>({code:label.toLowerCase().replaceAll(' ','_'),label,sort_order:index+1,owner_role:'CREDIT'}));
+  const preSteps=['Conditions Review'].map((label,index)=>({code:label.toLowerCase().replaceAll(' ','_'),label,sort_order:index+1,owner_role:'PRESANCTION'}));
+  const stages=[{code:'Application',label:'Application',sort_order:1,steps:[{code:'sales_submission',label:'Sales Submission',sort_order:1}]},{code:'Pre-Ops',label:'Pre-Ops',sort_order:2,steps:[{code:'document_scrutiny',label:'Document Scrutiny',sort_order:1}]},{code:'Credit',label:'Credit',sort_order:3,steps:creditSteps},{code:'Pre-Sanction',label:'Pre-Sanction',sort_order:4,steps:preSteps},...['Sanction','Post-Ops','QC','Disbursal'].map((label,index)=>({code:label,label,sort_order:index+5,steps:[{code:label.toLowerCase(),label:`${label} step`,sort_order:1}]}))];
+  const session={employee_id:9,employee_code:'CREDIT09',full_name:'Credit Analyst',role_codes:['CREDIT','CREDIT_MANAGER'],permissions:[],branches:[1],review_roles:[[1,'CREDIT']]};
+  const record={id:3,application_number:'APP-DEMO-003',customer_code:'CUS-ABCDEF123456',branch_id:1,branch_name:'Branch 1',product_code:'PERSONAL_EMPLOYEE',product_name:'Personal / Employee Loan',sub_product_code:'STANDARD',requested_amount:'300000',tenure_months:17,stage:'Credit',sub_stage:'Credit Allocation',status:'Pending Review',created_at:'2026-12-11T10:00:00Z',step_state:{}};
+  const credit={application_id:3,application_number:record.application_number,branch_id:1,stage:'Credit',step:'Credit Allocation',status:'Pending Review',requested_amount:'300000',tenure_months:17,product_code:'PERSONAL_EMPLOYEE',product_name:'Personal / Employee Loan',product_configuration:{credit_workspace:{enabled:true}},roles:['CREDIT'],analyst_candidates:[{id:9,employee_code:'CREDIT09',full_name:'Credit Analyst',role_code:'CREDIT',role_name:'Credit'}],bureau_summary:{score:710,active_loans:[],dpd:[],enquiries:[],written_off:false,settled:false},appraisals:[],deviations:[],conditions:[],assignments:[],condition_templates:[],step_state:{}};
+  let assigned=false;
+  let currentStep='Credit Allocation';
+  await page.addInitScript(value=>localStorage.setItem('employee',JSON.stringify(value)),session);
+  await page.route('**/api/**',async route=>{
+    const path=new URL(route.request().url()).pathname;
+    let body={};
+    if(path==='/api/session') body=session;
+    else if(path==='/api/workflow-master')body={configuration:{stages,products:{PERSONAL_EMPLOYEE:{stages,tabs:['Summary','Borrower','Financial','Bureau','Bank Summary','Deviation','Query','Fees','TAT','Timeline']}}},menu_catalog:[],revision:2};
+    else if(path==='/api/branches/1/cases/APP-DEMO-003')body=record;
+    else if(path==='/api/branches/1/cases/APP-DEMO-003/history'||path==='/api/branches/1/cases/APP-DEMO-003/sections'||path==='/api/branches/1/cases/APP-DEMO-003/documents'||path==='/api/branches/1/cases/APP-DEMO-003/queries')body=[];
+    else if(path==='/api/los/credit/cases/3')body=currentStep==='Credit Approval'?{...credit,step:currentStep,assigned_analyst_id:9,assigned_analyst_name:'Credit Analyst',current_approval:{id:1,chain_version:1,role_code:'CREDIT_MANAGER',status:'PENDING',approver_name:'Credit Manager',started_at:'2026-12-13T10:00:00'},approval_chain:[{id:1,chain_version:1,level_order:1,role_code:'CREDIT_MANAGER',status:'PENDING',approver_name:'Credit Manager',started_at:'2026-12-13T10:00:00'}],appraisals:[{id:2,version:1,created_by:8,recommendation:{amount:'300000',tenure_months:17,annual_rate_pct:'26'}}],recommendation:{maker_id:8,decision:'APPROVE',payload:{remarks:'Reviewed'}}}:assigned?{...credit,step:currentStep,assigned_analyst_id:9,assigned_analyst_name:'Credit Analyst',appraisals:[{id:2,version:1,created_by:8,recommendation:{amount:'300000',tenure_months:17,annual_rate_pct:'26'}}],recommendation:{maker_id:8,decision:'APPROVE',payload:{remarks:'Reviewed'}}}:credit;
+    else if(path==='/api/los/credit/queue')body={items:[{id:3,branch_id:1,stage:'Credit',sub_stage:assigned?'CAM (Credit Appraisal Memo)':'Credit Allocation',application_number:record.application_number,requested_amount:record.requested_amount,product_code:record.product_code,assigned_analyst_id:assigned?9:null,assigned_analyst_name:assigned?'Credit Analyst':null,analyst_candidates:credit.analyst_candidates.map(person=>({...person,workload:1})),tat_age_hours:1}]};
+    else if(path==='/api/los/credit/cases/3/allocate'&&route.request().method()==='POST'){assigned=true;currentStep='CAM (Credit Appraisal Memo)';body={application_id:3,analyst:{id:9,full_name:'Credit Analyst'}};}
+    await route.fulfill({status:200,contentType:'application/json',body:JSON.stringify(body)});
+  });
+  await page.goto('/?branch=1&case=APP-DEMO-003');
+  await expect(page.getByText('CUS-ABCDEF123456',{exact:true})).toBeVisible();
+  await expect(page.getByText('Not assigned',{exact:true})).toBeVisible();
+  await page.getByRole('button',{name:'Expand stage panel'}).click();
+  const stageToggle=page.getByRole('button',{name:'Credit',exact:true});
+  if(await stageToggle.getAttribute('aria-expanded')!=='true') await stageToggle.click();
+  await page.getByRole('button',{name:'Credit Allocation',exact:true}).click();
+  await expect(page.getByRole('heading',{name:'Cases to assign · Branch 1'})).toBeVisible();
+  await expect(page.getByText('TAT not started',{exact:true})).toBeVisible();
+  await expect(page.getByRole('navigation',{name:'Case workflow stages'}).getByRole('button',{name:'Credit Allocation'})).toBeVisible();
+  await page.getByLabel('Credit Analyst for APP-DEMO-003').selectOption('9');
+  await page.getByRole('button',{name:'Assign',exact:true}).click();
+  await expect(page.getByRole('heading',{name:'Credit Appraisal Memo'})).toBeVisible();
+  await expect(page.getByRole('status').getByText('Assigned to Credit Analyst')).toBeVisible();
+  for(const width of [1366,1536,1920]){
+    await page.setViewportSize({width,height:900});
+    const measurements=await page.evaluate(()=>{
+      const summary=document.querySelector('.case-summary-strip')?.getBoundingClientRect();
+      const layout=document.querySelector('.application-detail-layout')?.getBoundingClientRect();
+      const nav=document.querySelector('.application-detail-menu')?.getBoundingClientRect();
+      return {viewport:document.documentElement.clientWidth,scroll:document.documentElement.scrollWidth,
+        summaryRight:summary?.right,layoutTop:layout?.top,summaryBottom:summary?.bottom,
+        navLeft:nav?.left,navRight:nav?.right,navWidth:nav?.width};
+    });
+    expect(measurements.scroll).toBeLessThanOrEqual(measurements.viewport);
+    expect(measurements.layoutTop).toBeGreaterThanOrEqual(measurements.summaryBottom-1);
+    expect(measurements.navLeft).toBeGreaterThanOrEqual(0);
+    expect(measurements.navRight).toBeLessThanOrEqual(measurements.viewport);
+    expect(measurements.navWidth).toBeGreaterThan(200);
+    expect(measurements.summaryRight).toBeLessThanOrEqual(measurements.viewport);
+  }
+  for(const [step,heading] of [
+    ['Credit Allocation','Cases to assign · Branch 1'],
+    ['CAM (Credit Appraisal Memo)','Credit Appraisal Memo'],
+    ['Deviations','Deviations'],
+    ['Recommendation','Recommendation'],
+    ['Credit Approval','Credit Approval'],
+  ]){
+    currentStep=step;
+    await page.getByRole('button',{name:step,exact:true}).click();
+    await expect(page.getByRole('heading',{name:heading,exact:true,...(['Recommendation','Deviations'].includes(step)?{level:2}:{})})).toBeVisible();
+    if(step!=='Credit Allocation'){
+      await expect(page.getByLabel('CIBIL score')).toHaveCount(0);
+      if(step==='Credit Approval') await expect(page.getByRole('heading',{name:'Required approval levels'})).toBeVisible();
+      else if(step==='Deviations') await expect(page.getByText('No pending deviations. Review the results before continuing.')).toBeVisible();
+      else if(step==='Recommendation') await expect(page.getByRole('heading',{name:'Recommendation',exact:true,level:3})).toBeVisible();
+    }
+  }
+});

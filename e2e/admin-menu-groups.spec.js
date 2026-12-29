@@ -1,0 +1,188 @@
+import {test,expect} from '@playwright/test';
+
+async function openAdmin(page){
+  await page.route('**/api/**',async route=>{
+    const url=new URL(route.request().url());const path=url.pathname;
+    let data={items:[],total:0,page:1,page_size:200};
+    if(path.endsWith('/masters/products'))data={items:[{id:1,product_code:'PERSONAL_EMPLOYEE',sub_product_code:'STANDARD',product_name:'Personal / Employee Loan',version:1,is_active:true}]};
+    if(path.endsWith('/masters/products/1/mappings'))data={charges:[],documents:[]};
+    if(path.endsWith('/workflow-configurations'))data={items:[],suggested_rules:[{name:'KFS',template_id:1,generation_stage:'SANCTION',verification_stage:'SANCTION',requirement:'MANDATORY',condition:'ALWAYS',signing_method:'DIGITAL',signers:['borrower','co_borrower'],estamp:false,per_guarantor:false,order:10},{name:'Consolidated loan document',template_id:null,generation_stage:'POST_OPS',verification_stage:'POST_OPS',requirement:'MANDATORY',condition:'ALWAYS',signing_method:'BOTH',signers:['borrower','co_borrower','guarantor','company'],estamp:true,per_guarantor:false,order:30}]};
+    if(path.endsWith('/documents/templates'))data={items:[{id:1,title:'KFS',doc_code:'ABFPL/PL/LD-02',language:'EN',version:1,approval_status:'APPROVED',html_body:'<p>Fixture</p>'}]};
+    if(path.endsWith('/workflow-master'))data={configuration:{stages:[]},menu_catalog:[],revision:1,can_edit:true};
+    if(path.endsWith('/project-checklist'))data={items:[],can_edit:true};
+    if(path.endsWith('/source-users'))data={items:[]};
+    if(path.endsWith('/login')||path.endsWith('/session'))data={employee_id:1,employee_code:'ADMIN01',full_name:'Admin User',role_codes:['SUPER_ADMIN'],permissions:['*'],branches:[1],access_admin:true,policy_admin:true,can_check_approvals:true,can_edit_policy:true,can_approve_policy:true};
+    await route.fulfill({status:200,contentType:'application/json',body:JSON.stringify(data)});
+  });
+  await page.addInitScript(()=>localStorage.setItem('employee',JSON.stringify({employee_id:1,employee_code:'ADMIN01',full_name:'Admin User',role_codes:['SUPER_ADMIN'],permissions:['*'],branches:[1],access_admin:true,policy_admin:true,can_check_approvals:true,can_edit_policy:true,can_approve_policy:true})));
+  await page.goto('/');
+  await expect(page.getByRole('navigation',{name:'Main navigation'})).toBeVisible();
+}
+
+test('Organisation menu opens Branches',async({page})=>{await openAdmin(page);await page.getByRole('button',{name:'Masters'}).click();await page.getByRole('button',{name:'Branches'}).click();await expect(page.getByText('BRANCH MASTER')).toBeVisible();});
+test('Products menu opens Product master',async({page})=>{await openAdmin(page);await page.getByRole('button',{name:'Masters'}).click();await page.getByRole('button',{name:'Products',exact:true}).click();await expect(page.getByRole('heading',{name:'Product masters'})).toBeVisible();});
+test('Vendors & Partners menu opens Vendors',async({page})=>{await openAdmin(page);await page.getByRole('button',{name:'Masters'}).click();await page.getByRole('button',{name:'Vendors'}).click();await expect(page.getByRole('heading',{name:'Vendors'})).toBeVisible();});
+test('Geography menu opens States',async({page})=>{await openAdmin(page);await page.getByRole('button',{name:'Masters'}).click();await page.getByRole('button',{name:'States'}).click();await expect(page.getByRole('heading',{name:'States'})).toBeVisible();});
+test('Support menu opens Reason Codes',async({page})=>{await openAdmin(page);await page.getByRole('button',{name:'Masters'}).click();await page.getByRole('button',{name:'Reason Codes'}).click();await expect(page.getByRole('heading',{name:'Reason codes'})).toBeVisible();});
+test('Governance menu opens Pending Approvals',async({page})=>{await openAdmin(page);await page.getByRole('button',{name:'Governance'}).click();await page.getByRole('button',{name:'Pending Approvals'}).click();await expect(page.getByRole('heading',{name:'Pending Approvals'})).toBeVisible();});
+test('Settings menu opens Settings',async({page})=>{await openAdmin(page);await page.getByRole('button',{name:'Settings',exact:true}).first().click();await page.getByRole('button',{name:'Settings',exact:true}).last().click();await expect(page.getByRole('heading',{name:'Settings'})).toBeVisible();});
+
+test('one Documents master editor fits three desktop widths',async({page})=>{
+  await openAdmin(page);
+  await page.getByRole('button',{name:'Masters'}).click();
+  await page.getByRole('button',{name:'Products',exact:true}).click();
+  await page.getByRole('button',{name:'Documents',exact:true}).last().click();
+  for(const name of ['Customer document checklist','PDF document configuration','PDF templates'])
+    await expect(page.getByRole('button',{name,exact:true})).toHaveCount(0);
+  await page.getByRole('button',{name:'New document'}).click();
+  const editor=page.getByRole('dialog',{name:'Document details'});
+  await editor.getByRole('combobox',{name:'Type',exact:true}).selectOption('POST_SANCTION');
+  await expect(editor.getByRole('combobox',{name:'Category',exact:true})).toHaveValue('Agreement');
+  for(const width of [1366,1536,1920]){
+    await page.setViewportSize({width,height:900});
+    const box=await editor.boundingBox();
+    expect(box.x).toBeGreaterThanOrEqual(0);
+    expect(box.x+box.width).toBeLessThanOrEqual(width);
+    expect(await page.evaluate(()=>document.documentElement.scrollWidth<=document.documentElement.clientWidth)).toBeTruthy();
+  }
+});
+
+test('isolated MySQL Documents master loads real catalogue',async({page})=>{
+  test.skip(process.env.LOS_E2E!=='1','Requires isolated MySQL');
+  const login=await page.request.post('/api/login',{data:{identifier:'SUPER01',password:process.env.DEMO_EMPLOYEE_PASSWORD}});
+  expect(login.status()).toBe(200);
+  await page.addInitScript(data=>localStorage.setItem('employee',JSON.stringify(data)),await login.json());
+  await page.goto('/');
+  await page.getByRole('button',{name:'Masters'}).click();
+  await page.getByRole('button',{name:'Products',exact:true}).click();
+  await page.getByRole('button',{name:'Documents',exact:true}).last().click();
+  await expect(page.getByRole('button',{name:'New document'})).toBeVisible();
+  const api=await page.request.get('/api/masters/documents');
+  expect(api.status()).toBe(200);
+  expect((await api.json()).items.length).toBeGreaterThan(0);
+});
+
+test('reference master history and product names fit three desktop widths',async({page})=>{
+  await openAdmin(page);
+  await page.route('**/api/masters/banks?*',route=>route.fulfill({json:{items:[{id:1,name:'Fixture bank',ifsc_prefix:'ABCD',status:'ACTIVE'}],total:1}}));
+  await page.route('**/api/masters/audit-events?*',route=>route.fulfill({json:{items:[{id:1,action:'UPDATE',actor_id:1,occurred_at:'2026-12-22',payload:{old_value:{name:'Old bank'},new_value:{name:'Fixture bank'}}}],total:1}}));
+  await page.getByRole('button',{name:'Masters',exact:true}).click();
+  await page.getByRole('button',{name:'Banks',exact:true}).click();
+  await page.getByRole('button',{name:'Open',exact:true}).click();
+  const drawer=page.getByRole('dialog');
+  await expect(drawer.getByLabel('Effective from',{exact:true})).toHaveCount(0);
+  await drawer.getByRole('button',{name:'History',exact:true}).click();
+  await expect(drawer.getByText(/Old bank/)).toBeVisible();
+  for(const width of [1366,1536,1920]){
+    await page.setViewportSize({width,height:900});
+    const box=await drawer.boundingBox({timeout:5000});
+    expect(box.x).toBeGreaterThanOrEqual(0);
+    expect(box.x+box.width).toBeLessThanOrEqual(width);
+    expect(await page.evaluate(()=>document.documentElement.scrollWidth<=document.documentElement.clientWidth)).toBeTruthy();
+  }
+  await drawer.getByRole('button',{name:'Close drawer'}).click({timeout:5000});
+  await page.getByRole('button',{name:'Products',exact:true}).click();
+  await expect(page.getByRole('searchbox',{name:'Search products'})).toBeVisible();
+  await expect(page.getByRole('button',{name:'Personal / Employee Loan',exact:true})).toBeVisible();
+  for(const width of [1366,1536,1920]){
+    await page.setViewportSize({width,height:900});
+    expect(await page.evaluate(()=>document.documentElement.scrollWidth<=document.documentElement.clientWidth)).toBeTruthy();
+  }
+});
+
+test('administrator current product tabs stay inside three desktop viewports',async({page})=>{
+  await openAdmin(page);
+  await page.getByRole('button',{name:'Masters',exact:true}).click();
+  await page.getByRole('button',{name:'Products',exact:true}).click();
+  await page.getByRole('button',{name:'Personal / Employee Loan',exact:true}).click();
+  const editor=page.getByRole('dialog',{name:'Product details'});
+  await expect(editor).toBeVisible();
+  await expect(editor.getByLabel('Effective from')).toHaveCount(0);
+  for(const width of [1366,1536,1920]){
+    await page.setViewportSize({width,height:900});
+    for(const pane of ['Terms','Charges','Documents']){
+      await editor.getByRole('button',{name:pane,exact:true}).click();
+      const box=await editor.boundingBox();
+      expect(box.x).toBeGreaterThanOrEqual(0);
+      expect(box.x+box.width).toBeLessThanOrEqual(width);
+      const overflow=await editor.evaluate(node=>({width:node.clientWidth,scroll:node.scrollWidth,children:[...node.querySelectorAll("*")].filter(el=>el.getBoundingClientRect().width&&el.getBoundingClientRect().right>node.getBoundingClientRect().right).map(el=>[el.tagName,el.className,el.getBoundingClientRect().right]).slice(0,15)}));
+      expect(overflow.scroll,JSON.stringify({pane,width,...overflow})).toBeLessThanOrEqual(overflow.width+1);
+    }
+  }
+});
+
+test('current notification and PDF template editors fit three desktop widths',async({page})=>{
+  await openAdmin(page);
+  await page.route('**/api/notification/templates?*',route=>route.fulfill({json:{items:[{id:1,template_code:'CASE_READY',channel:'SMS',event_name:'case.ready',language:'English',variables:['customer_name'],body:'Hello {customer_name}',status:'ACTIVE',approval_status:'APPROVED'}],total:1}}));
+  await page.getByRole('button',{name:'Masters',exact:true}).click();
+  await page.getByRole('button',{name:'Notification Templates',exact:true}).click();
+  await page.getByRole('button',{name:'Open',exact:true}).click();
+  const editor=page.getByRole('dialog');
+  await expect(editor.getByLabel('Effective from',{exact:true})).toHaveCount(0);
+  for(const width of [1366,1536,1920]){
+    await page.setViewportSize({width,height:900});
+    const box=await editor.boundingBox();
+    expect(box.x).toBeGreaterThanOrEqual(0);
+    expect(box.x+box.width).toBeLessThanOrEqual(width);
+    expect(await page.evaluate(()=>document.documentElement.scrollWidth<=document.documentElement.clientWidth)).toBeTruthy();
+  }
+  await editor.getByRole('button',{name:'Close drawer'}).click();
+  await page.getByRole('button',{name:'Products',exact:true}).click();
+  await page.getByRole('button',{name:'Documents',exact:true}).last().click();
+  await page.getByRole('button',{name:'New document'}).click();
+  const documentEditor=page.getByRole('dialog');
+  await expect(documentEditor.getByRole('button',{name:'Save changes',exact:true})).toBeVisible();
+  for(const width of [1366,1536,1920]){
+    await page.setViewportSize({width,height:900});
+    const box=await documentEditor.boundingBox();
+    expect(box.x).toBeGreaterThanOrEqual(0);
+    expect(box.x+box.width).toBeLessThanOrEqual(width);
+    expect(await documentEditor.evaluate(node=>node.scrollWidth<=node.clientWidth+1)).toBeTruthy();
+  }
+});
+
+test('stamping rule editor fits the three desktop widths',async({page})=>{
+  await openAdmin(page);
+  await page.route('**/api/documents/stamp-duty-rules',route=>route.fulfill({json:{items:[{id:1,state_code:'ZZ',document_type:'KFS',rule_json:{calculation:'FLAT',amount:'10'},status:'ACTIVE'}]}}));
+  await page.getByRole('button',{name:'Masters',exact:true}).click();
+  await page.getByRole('button',{name:'Products',exact:true}).click();
+  await page.getByRole('button',{name:'Stamping rules',exact:true}).click();
+  await page.getByRole('button',{name:'Open',exact:true}).click();
+  const editor=page.getByRole('dialog',{name:'Edit stamping rule'});
+  await expect(editor.getByRole('button',{name:'Save current rule'})).toBeDisabled();
+  for(const width of [1366,1536,1920]){
+    await page.setViewportSize({width,height:900});
+    const box=await editor.boundingBox();
+    expect(box.x).toBeGreaterThanOrEqual(0);
+    expect(box.x+box.width).toBeLessThanOrEqual(width);
+    expect(await editor.evaluate(node=>node.scrollWidth<=node.clientWidth+1)).toBeTruthy();
+  }
+});
+
+test('admin team rename and current checklist mapping fit desktop widths',async({page})=>{
+  await openAdmin(page);
+  await page.route('**/api/org/allocation-masters',route=>route.fulfill({json:{can_edit_team_name:true,teams:[{id:5,team_code:'CREDIT',name:'Credit team',scope_type:'GLOBAL',status:'ACTIVE'}],members:[],stage_maps:[],employees:[],branches:[]}}));
+  await page.route('**/api/masters/products',route=>route.fulfill({json:{items:[{id:1,product_code:'PERSONAL_EMPLOYEE',sub_product_code:'STANDARD',product_name:'Personal / Employee Loan',version:1,is_effective:true,is_active:true,approval_status:'APPROVED'}]}}));
+  await page.route('**/api/masters/documents',route=>route.fulfill({json:{items:[{id:1,name:'Aadhaar',document_type:'AADHAAR',version:1,status:'APPROVED',mandatory:true,allowed_formats:['pdf'],max_size_mb:10}]}}));
+  await page.route('**/api/masters/document-mappings/PERSONAL_EMPLOYEE/STANDARD',route=>route.fulfill({json:{product_version_id:1,product_version:1,required_codes:['aadhaar'],active_items:[{document_version_id:1,mandatory:true,needs_review:false}],history:[]}}));
+  await page.getByRole('button',{name:'Masters',exact:true}).click();
+  await page.getByRole('button',{name:'Teams',exact:true}).click();
+  await page.getByRole('button',{name:'Edit name',exact:true}).click();
+  const dialog=page.getByRole('dialog',{name:'Edit team name'});
+  await expect(dialog.getByRole('button',{name:'Save team name'})).toBeDisabled();
+  for(const width of [1366,1536,1920]){
+    await page.setViewportSize({width,height:900});
+    const box=await dialog.boundingBox();
+    expect(box.x).toBeGreaterThanOrEqual(0);
+    expect(box.x+box.width).toBeLessThanOrEqual(width);
+    expect(await dialog.evaluate(node=>node.scrollWidth<=node.clientWidth+1)).toBeTruthy();
+  }
+  await dialog.getByRole('button',{name:'Close drawer'}).click();
+  await page.getByRole('button',{name:'Products',exact:true}).click();
+  await page.getByRole('button',{name:'Documents',exact:true}).last().click();
+  await expect(page.getByRole('button',{name:'New document'})).toBeVisible();
+  for(const width of [1366,1536,1920]){
+    await page.setViewportSize({width,height:900});
+    expect(await page.evaluate(()=>document.documentElement.scrollWidth<=document.documentElement.clientWidth)).toBeTruthy();
+  }
+});

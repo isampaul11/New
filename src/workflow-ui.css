@@ -1,0 +1,65 @@
+.app-shell,.feedback-stack,.workflow-confirm{--space:8px;--pad:16px;--gutter:24px}
+.feedback-stack{position:fixed;inset:72px 16px auto auto;width:min(400px,calc(100vw - 32px));display:grid;gap:var(--space);max-height:60vh;overflow:auto;z-index:10000;pointer-events:none}
+.feedback-item{display:flex;align-items:center;gap:var(--space);padding:var(--pad);background:#1945ac;color:white;border-radius:8px;overflow-wrap:anywhere}
+.feedback-item strong{text-transform:capitalize}
+.feedback-item.success{background:#116148}
+.feedback-item.warning{background:#854600}
+.feedback-item.error{background:#a32424}
+.feedback-copy{min-width:0;display:grid;gap:4px}.feedback-copy small{font-size:11px;overflow-wrap:anywhere}.feedback-item button{pointer-events:auto;color:white;background:transparent;border:1px solid currentColor;margin-left:auto;min-width:32px;padding:4px}
+.workflow-confirm{border:0;border-radius:16px;padding:var(--gutter);max-width:min(440px,90vw)}
+.feedback-modal{max-width:min(500px,calc(100vw - 32px));max-height:calc(100dvh - 32px);overflow:auto;overflow-wrap:anywhere}.feedback-reference{font-size:12px;color:#526178}.workflow-confirm::backdrop{background:#101b3080}
+.workflow-confirm footer,.workflow-retry{display:flex;align-items:center;gap:var(--space);flex-wrap:wrap}
+.workflow-confirm footer{justify-content:flex-end}
+.workflow-confirm .danger{background:#aa2424;color:white}
+.workflow-skeleton{padding:24px;color:#405170;background:linear-gradient(110deg,#f1f5fb,#fff,#ecf1fa);border-radius:8px;min-height:96px}
+.workflow-step{min-width:0;padding:var(--pad)}
+.workflow-step .is-done{background:#d7f6ed;color:#105544}
+.workflow-reason{display:block;color:#556276;overflow-wrap:anywhere}
+.app-shell .workspace .page-heading>div:first-child{display:block!important}
+.app-shell .app-sidebar .accordion-sidebar{display:flex;flex-direction:column;min-height:0;height:100%}
+.app-shell .app-sidebar .accordion-sidebar-scroll{min-height:0;flex:auto;overflow-y:auto}
+.app-shell .app-sidebar .accordion-sidebar:not(.is-collapsed) .accordion-main-label{white-space:normal;overflow-wrap:anywhere;min-width:0}
+@media(min-width:1025px){
+  .app-shell .workspace:has(>.case-summary-strip){display:flex;flex-direction:column;height:calc(100dvh - 56px);min-width:0;padding:0!important}
+  .app-shell .workspace>.case-summary-strip{position:relative!important;top:auto!important;flex:none;margin:0 0 8px!important}
+  .app-shell .workspace>.application-detail-layout{flex:1;min-height:0;grid-template-columns:232px minmax(0,1fr)!important;gap:8px!important}
+  .app-shell .workspace>.application-detail-layout:has(.is-tracker){grid-template-columns:44px minmax(0,1fr)!important;gap:4px!important}
+  .app-shell .workspace>.application-detail-layout>.application-detail-content{overflow:auto;min-width:0;min-height:0}
+  .app-shell .workspace>.application-detail-layout .application-detail-menu{position:relative!important;top:auto!important;min-height:0;height:100%!important;max-height:100%!important}
+}
+
+.case-stage-navigation.is-tracker .case-return-action{padding:4px}
+.case-stage-navigation.is-tracker .case-return-action>button{display:grid;place-items:center;padding:0;width:32px;min-width:0;height:32px}
+.case-stage-navigation .case-return-action{max-height:50%;overflow:auto;flex-shrink:0}
+.case-stage-navigation .case-return-action :is(select,textarea,label){max-width:100%;min-width:0}
+.case-stage-navigation.is-tracker .case-return-action form{position:fixed;inset:auto 16px 16px;max-width:400px;padding:16px;background:white;box-shadow:0 4px 24px #22334e36;z-index:40}
+
+.application-stage-page:has(>.case-summary-strip)>.application-stage-filters{display:none}
+.application-stage-page>.case-summary-strip{position:relative;top:auto}
+@media(min-width:1025px){
+  .app-shell .application-stage-page:has(>.case-summary-strip){display:flex;flex-direction:column;height:calc(100dvh - 88px);min-height:0}
+  .app-shell .application-stage-page>.application-detail-layout{min-height:0;flex:1;grid-template-columns:232px minmax(0,1fr)!important;gap:8px!important}
+  .app-shell .application-stage-page>.application-detail-layout>:is(.application-detail-menu,.application-detail-content){position:relative!important;top:auto!important;overflow:auto;min-height:0;max-height:100%}
+  .app-shell .application-stage-page>.case-summary-strip{flex:none;margin-block:0 8px}
+}
+.app-shell .application-stage-page>.application-detail-layout:has(.application-conversion-prompt .workflow-reason):not(:has(.application-stage-tabs,.application-sourcing-change,.accordion-main)){
+  grid-template-columns:minmax(0,1fr)!important;
+}
+.application-stage-page .application-detail-menu:not(:has(.application-stage-tabs,.application-sourcing-change,.accordion-main)){display:none}
+
+/* Keep the workflow rail independent of the Application section tabs. */
+.app-shell .application-stage-page .intake-stage-panel{display:block;align-self:stretch;min-height:0;overflow-y:auto}
+.intake-stage-panel .case-workflow-accordion{max-height:none!important;overflow:visible}
+.intake-stage-panel .accordion-sidebar-scroll{max-height:none!important;overflow:visible;padding-top:4px!important}
+.application-section-strip{position:sticky;top:0;z-index:5;background:#fff;flex-wrap:wrap;overflow:visible;margin-bottom:8px;padding:8px 4px;border-bottom:1px solid #e3e8ef}
+.application-section-strip button{min-height:32px;max-width:100%;white-space:normal;gap:5px}
+.application-document-checklist{padding:12px 0;margin-bottom:12px;border-bottom:1px solid #e3e8ef}
+.application-document-checklist h3{font-size:15px;margin:8px 0}
+.application-document-checklist progress{width:min(100%,420px);height:10px;accent-color:#187044}
+.application-document-checklist td small{display:block;white-space:normal}
+.application-document-checklist .tab-complete{color:#187044;font-weight:650}
+.application-document-checklist .tab-pending{color:#8a4b18;font-weight:650}
+/* A long readiness note must not overlap the step label. */
+.intake-stage-panel .accordion-child{display:grid!important;grid-template-columns:15px minmax(0,1fr) auto;align-items:center;text-align:left;height:auto!important}
+.intake-stage-panel .accordion-child>span{min-width:0;overflow-wrap:anywhere;white-space:normal}
+.intake-stage-panel .accordion-child>small{position:static!important;max-width:85px;white-space:normal;text-align:right;line-height:1.2}
